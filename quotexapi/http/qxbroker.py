@@ -100,7 +100,11 @@ class Browser(object):
                 user_agent='Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0',
             )
             page = await context.new_page()
-        await stealth_async(page)
+        try:
+            await stealth_async(page)
+            print("✅ Stealth applied successfully")
+        except Exception as e:
+            print("⚠️ Stealth skipped due to error:", e)
         url = f"{self.https_base_url}/{self.api.lang}/sign-in/modal/"
         await page.goto(url=url)
         if page.url != f"{self.https_base_url}/{self.api.lang}/trade":

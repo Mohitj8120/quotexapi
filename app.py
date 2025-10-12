@@ -683,73 +683,7 @@ async def send_telegram_message(message):
     except Exception as e:
         print(f"❌ Telegram Exception: {e}")
 
-async def run_strategy():
-    check_connect, message = await client.connect()
-    if check_connect:
-        def strategy(asset, close_prices):
-            if len(close_prices) < 10:
-                return False
-
-            # Calculate indicators
-            sma = TechnicalIndicators.calculate_sma(close_prices, 10)
-            rsi = TechnicalIndicators.calculate_rsi(close_prices, 14)
-            keltner = TechnicalIndicators.calculate_keltner_channel(close_prices, 20, 10, 1)
-
-            # Get the latest values
-            latest_price = close_prices[-1]
-            latest_sma = sma[-1]
-            latest_rsi = rsi[-1]
-            latest_keltner_upper = keltner["upper"][-1]
-            latest_keltner_middle = keltner["middle"][-1]
-            latest_keltner_lower = keltner["lower"][-1]
-
-            # Buy signal logic
-            if latest_price > latest_sma and (latest_price > latest_keltner_upper or latest_price > latest_keltner_middle or latest_price > latest_keltner_lower) and latest_rsi >= 70:
-                asyncio.create_task(send_telegram_message(f"Buy signal for {asset} at {latest_price}"))
-                return True
-
-            # Sell signal logic
-            if latest_price < latest_sma and (latest_price < latest_keltner_upper or latest_price < latest_keltner_middle or latest_price < latest_keltner_lower) and latest_rsi <= 30:
-                asyncio.create_task(send_telegram_message(f"Sell signal for {asset} at {latest_price}"))
-                return True
-
-            return False
-
-        # Fetch the list of available OTC pairs
-        otc_pairs = await client.get_all_assets()
-        otc_pairs = {k: v for k, v in otc_pairs.items() if "otc" in k}
-
-        # Send the list of OTC pairs to Telegram
-        pairs_message = "Available OTC Pairs:\n" + "\n".join(otc_pairs.keys())
-        await send_telegram_message(pairs_message)
-
-        # Start displaying the real-time UTC time
-        utc_task = asyncio.create_task(display_utc_time())
-
-        # Monitor and display the current prices of OTC pairs
-        while True:
-            prices_message = "Current Prices:\n"
-            for pair in otc_pairs.keys():
-                prices = await client.get_realtime_candles(pair, 60)
-                if prices:
-                    current_price = prices[-1]['price']
-                    prices_message += f"{pair}: {current_price}\n"
-            print(prices_message)
-            await send_telegram_message(prices_message)
-            await asyncio.sleep(1)
-
-        # Cancel the UTC time display task
-        utc_task.cancel()
-        try:
-            await utc_task
-        except asyncio.CancelledError:
-            pass
-
-    print("Exiting...")
-
-    client.close()
-
-async def synchronize_time():
+async def synchronize_time(client):
     """Synchronize local time with Quotex server time."""
     server_time = client.api.timesync.server_timestamp
     local_time = time.time()
@@ -760,31 +694,156 @@ async def synchronize_time():
         else:
             await asyncio.sleep(abs(time_difference))
 
-async def test_strategy():
-    check_connect, message = await client.connect()
-    if check_connect:
-        # Change the demo account balance to 5000
-        await client.edit_practice_balance(5000)
-        print("Demo account balance set to 5000")
+async def live_utc_clock():
+    """Continuously prints UTC time like a digital clock."""
+    while True:
+        utc_now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+        print(f"⏰ {utc_now}", end='\r', flush=True)
+        await asyncio.sleep(1)
 
-        # Check if the asset is available
-        asset = "XAUUSD_otc"
-        asset_name, asset_data = await client.get_available_asset(asset, force_open=True)
-        if not asset_data[2]:
-            print(f"Asset {asset} is not available.")
-            return
+# ================== NEW STRATEGY CLASS ==================
+import asyncio, time
+from datetime import datetime, timezone
 
-        # Synchronize time
-        await synchronize_time()
+class QuotexKeltnerStrategy:
+    """EMA + Keltner + RSI based adaptive strategy"""
+    def __init__(self, client, asset="AUDUSD_otc"):
+        self.client = client
+        self.asset = asset
+        self.trade_amount = 5
+        self.good_hours = [13,14,15,16,17,18,19,20]
 
-        # Execute the trade immediately after connecting
-        await client.buy(10, asset_name, "call", duration=60)
-        utc_time = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        await send_telegram_message(f"Trade executed on {asset_name} at {utc_time}")
+    # === Indicators ===
+    def ema(self, prices, period=10):
+        if len(prices)<period: return None
+        k = 2/(period+1)
+        ema = sum(prices[:period])/period
+        for p in prices[period:]:
+            ema = (p*k)+(ema*(1-k))
+        return ema
 
-    print("Exiting...")
+    def keltner(self, candles, ema_period=20, atr_period=10, mult=1.5):
+        if len(candles)<max(ema_period,atr_period)+1: return None
+        closes=[c['close'] for c in candles]
+        highs=[c['high'] for c in candles]
+        lows =[c['low']  for c in candles]
+        mid=self.ema(closes,ema_period)
+        trs=[]
+        for i in range(1,len(candles)):
+            h,l,pc=highs[i],lows[i],closes[i-1]
+            trs.append(max(h-l,abs(h-pc),abs(l-pc)))
+        atr=sum(trs[-atr_period:])/atr_period
+        return {'upper':mid+mult*atr,'middle':mid,'lower':mid-mult*atr,'atr':atr}
 
-    client.close()
+    def rsi(self, prices, period=14):
+        if len(prices) < period + 1:
+            return None
+        changes = [prices[i] - prices[i - 1] for i in range(1, len(prices))]
+        gains = [max(c, 0) for c in changes]
+        losses = [abs(min(c, 0)) for c in changes]
+        avg_gain = sum(gains[:period]) / period
+        avg_loss = sum(losses[:period]) / period
+        for i in range(period, len(gains)):
+            avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+            avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        rs = avg_gain / avg_loss if avg_loss != 0 else 0
+        return 100 - (100 / (1 + rs))
+
+    def structure(self,candles):
+        if len(candles)<20: return "unknown"
+        highs=[c['high'] for c in candles[-20:]]
+        lows =[c['low']  for c in candles[-20:]]
+        if max(highs[-10:])>max(highs[:10]) and min(lows[-10:])>min(lows[:10]): return "uptrend"
+        if min(lows[-10:])<min(lows[:10]) and max(highs[-10:])<max(highs[:10]): return "downtrend"
+        return "ranging"
+
+    async def analyze(self):
+        c5 = await self.client.get_candles(self.asset, time.time(), 3600, 300)
+        c1 = await self.client.get_candles(self.asset, time.time(), 3600, 60)
+        if not c5 or not c1 or len(c5) < 20 or len(c1) < 20:
+            print("⚠️ Not enough candles yet...")
+            return None
+
+        p5 = [c['close'] for c in c5]
+        trend = "bullish" if p5[-1] > self.ema(p5, 10) else "bearish"
+        kc = self.keltner(c1)
+        r = self.rsi([c['close'] for c in c1])
+
+        if not kc or not r:
+            print("⚠️ Indicator calculation failed.")
+            return None
+
+        structure = self.structure(c1)
+        price = c1[-1]['close']
+
+        # 🟡 DEBUG PRINTS EVERY MINUTE (Fixed for all Quotex clients)
+        last_candle = c1[-1]
+
+        # Handle different timestamp key names safely
+        candle_time = (
+            last_candle.get('from')
+            or last_candle.get('timestamp')
+            or last_candle.get('open_time')
+            or time.time()
+        )
+
+        print("\n" + "=" * 80)
+        print(f"🕐 Candle Time (UTC): {datetime.utcfromtimestamp(candle_time).strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"📊 Candle → Open: {last_candle.get('open', 0):.5f}, High: {last_candle.get('high', 0):.5f}, Low: {last_candle.get('low', 0):.5f}, Close: {last_candle.get('close', 0):.5f}")
+        print(f"📈 Trend (5m EMA): {trend.upper()} | Structure: {structure}")
+        print(f"📊 Keltner → Upper: {kc['upper']:.5f}, Middle: {kc['middle']:.5f}, Lower: {kc['lower']:.5f}")
+        print(f"💹 RSI(14): {r:.2f} | ATR: {kc['atr']:.5f}")
+        print(f"💰 Current Price: {price:.5f}")
+        print("=" * 80)
+
+        return {
+            'trend': trend,
+            'struct': structure,
+            'price': price,
+            'kc': kc,
+            'rsi': r
+        }
+
+    async def generate_signal(self,data):
+        if not data: return None
+        t,s,p,r,k=data['trend'],data['struct'],data['price'],data['rsi'],data['kc']
+        if k['atr']>p*0.02: return None
+        if t=="bullish" and s!="downtrend" and p<=k['lower'] and r<35:
+            return {'act':'CALL','reason':'Bullish trend + oversold','conf':'HIGH'}
+        if t=="bearish" and s!="uptrend" and p>=k['upper'] and r>65:
+            return {'act':'PUT','reason':'Bearish trend + overbought','conf':'HIGH'}
+        if s=="ranging":
+            if p<=k['lower'] and r<30: return {'act':'CALL','reason':'Range bounce low','conf':'MED'}
+            if p>=k['upper'] and r>70: return {'act':'PUT','reason':'Range reject high','conf':'MED'}
+        return None
+
+    async def execute(self,signal):
+        if not signal: return
+        direction="call" if signal['act']=="CALL" else "put"
+        status,info=await self.client.buy(self.trade_amount,self.asset,direction,60)
+        msg=f"🎯 {signal['act']} {self.asset} | {signal['reason']} | ${self.trade_amount}"
+        print(msg)
+        await send_telegram_message(msg)
+        if not status: print("Trade failed:",info)
+
+    async def run(self):
+        print(f"🚀 Running Keltner Strategy on {self.asset}")
+        while True:
+            try:
+                now=time.time(); nxt=(now//60+1)*60
+                await asyncio.sleep(nxt-now+2)
+                data=await self.analyze()
+                sig=await self.generate_signal(data)
+                await self.execute(sig)
+                await asyncio.sleep(30)
+            except Exception as e:
+                print("❌ Error in loop:",e)
+                await asyncio.sleep(60)
+
+# REMOVE OLD STRATEGY FUNCTIONS:
+# async def run_strategy(client, asset="USDARS_otc"):
+# async def test_strategy():
+# (delete both functions completely)
 
 async def execute(argument):
     match argument:
@@ -808,6 +867,8 @@ async def execute(argument):
             return await assets_open()
         case "get_all_assets":
             return await get_all_assets()
+        case "sell_option":
+            return await sell_option()
         case "get_candle":
             return await get_candle()
         case "get_candle_v2":
@@ -835,9 +896,13 @@ async def execute(argument):
         case "balance_refill":
             return await balance_refill()
         case "run_strategy":
-            return await run_strategy()
-        case "test_strategy":
-            return await test_strategy()
+            check_connect, message = await client.connect()
+            if not check_connect:
+                print(f"❌ Login failed: {message}")
+                return
+            print("✅ Logged in successfully!")
+            strategy = QuotexKeltnerStrategy(client, asset="AUDUSD_otc")
+            return await strategy.run()
         case "help":
             print(f"Use: {'./app' if getattr(sys, 'frozen', False) else 'python app.py'} <option>")
             return print(get_all_options())
@@ -869,3 +934,12 @@ if __name__ == "__main__":
         print(f"An error occurred: {e}")
     finally:
         loop.close()
+
+# To run the new Keltner+EMA+RSI strategy, use this command in your terminal:
+# 
+#     python app.py run_strategy
+#
+# This will start the strategy with asset="XAUUSD_otc" by default.
+# If you want to change the asset, edit the line in the execute() function:
+#     strategy = QuotexKeltnerStrategy(client, asset="XAUUSD_otc")
+# and replace "XAUUSD_otc" with your desired asset symbol.
