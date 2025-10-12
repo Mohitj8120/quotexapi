@@ -705,40 +705,39 @@ async def live_utc_clock():
 import asyncio, time
 from datetime import datetime, timezone
 
-class QuotexKeltnerStrategy:
-    """EMA + Keltner + RSI based adaptive strategy"""
-    def __init__(self, client, asset="AUDUSD_otc"):
+class QuotexKeltnerStrategyV2:
+    """Adaptive EMA + Adaptive RSI + Keltner Channel Strategy"""
+    def __init__(self, client, asset="EURUSD_otc"):
         self.client = client
         self.asset = asset
         self.trade_amount = 5
         self.good_hours = [13,14,15,16,17,18,19,20]
 
-    # === Indicators ===
     def ema(self, prices, period=10):
-        if len(prices)<period: return None
-        k = 2/(period+1)
-        ema = sum(prices[:period])/period
+        if len(prices) < period: return None
+        k = 2 / (period + 1)
+        ema = sum(prices[:period]) / period
         for p in prices[period:]:
-            ema = (p*k)+(ema*(1-k))
+            ema = (p * k) + (ema * (1 - k))
         return ema
 
     def keltner(self, candles, ema_period=20, atr_period=10, mult=1.5):
-        if len(candles)<max(ema_period,atr_period)+1: return None
-        closes=[c['close'] for c in candles]
-        highs=[c['high'] for c in candles]
-        lows =[c['low']  for c in candles]
-        mid=self.ema(closes,ema_period)
-        trs=[]
-        for i in range(1,len(candles)):
-            h,l,pc=highs[i],lows[i],closes[i-1]
-            trs.append(max(h-l,abs(h-pc),abs(l-pc)))
-        atr=sum(trs[-atr_period:])/atr_period
-        return {'upper':mid+mult*atr,'middle':mid,'lower':mid-mult*atr,'atr':atr}
+        if len(candles) < max(ema_period, atr_period) + 1: return None
+        closes = [c['close'] for c in candles]
+        highs = [c['high'] for c in candles]
+        lows  = [c['low']  for c in candles]
+        mid = self.ema(closes, ema_period)
+        trs = []
+        for i in range(1, len(candles)):
+            h, l, pc = highs[i], lows[i], closes[i-1]
+            trs.append(max(h-l, abs(h-pc), abs(l-pc)))
+        atr = sum(trs[-atr_period:]) / atr_period
+        return {'upper': mid + mult * atr, 'middle': mid, 'lower': mid - mult * atr, 'atr': atr}
 
     def rsi(self, prices, period=14):
         if len(prices) < period + 1:
             return None
-        changes = [prices[i] - prices[i - 1] for i in range(1, len(prices))]
+        changes = [prices[i] - prices[i-1] for i in range(1, len(prices))]
         gains = [max(c, 0) for c in changes]
         losses = [abs(min(c, 0)) for c in changes]
         avg_gain = sum(gains[:period]) / period
@@ -746,15 +745,18 @@ class QuotexKeltnerStrategy:
         for i in range(period, len(gains)):
             avg_gain = (avg_gain * (period - 1) + gains[i]) / period
             avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-        rs = avg_gain / avg_loss if avg_loss != 0 else 0
+        if avg_loss == 0:
+            rs = float('inf') if avg_gain != 0 else 0.0
+        else:
+            rs = avg_gain / avg_loss
         return 100 - (100 / (1 + rs))
 
-    def structure(self,candles):
-        if len(candles)<20: return "unknown"
-        highs=[c['high'] for c in candles[-20:]]
-        lows =[c['low']  for c in candles[-20:]]
-        if max(highs[-10:])>max(highs[:10]) and min(lows[-10:])>min(lows[:10]): return "uptrend"
-        if min(lows[-10:])<min(lows[:10]) and max(highs[-10:])<max(highs[:10]): return "downtrend"
+    def structure(self, candles):
+        if len(candles) < 20: return "unknown"
+        highs = [c['high'] for c in candles[-20:]]
+        lows  = [c['low']  for c in candles[-20:]]
+        if max(highs[-10:]) > max(highs[:10]) and min(lows[-10:]) > min(lows[:10]): return "uptrend"
+        if min(lows[-10:]) < min(lows[:10]) and max(highs[-10:]) < max(highs[:10]): return "downtrend"
         return "ranging"
 
     async def analyze(self):
@@ -765,10 +767,37 @@ class QuotexKeltnerStrategy:
             return None
 
         p5 = [c['close'] for c in c5]
-        trend = "bullish" if p5[-1] > self.ema(p5, 10) else "bearish"
-        kc = self.keltner(c1)
-        r = self.rsi([c['close'] for c in c1])
+        highs = [c['high'] for c in c5]
+        lows  = [c['low'] for c in c5]
 
+        # 🔹 Market volatility
+        avg_range = sum(h - l for h, l in zip(highs, lows)) / len(c5)
+        avg_price = sum(p5) / len(p5)
+        volatility = avg_range / avg_price
+
+        # 🔹 Adaptive EMA + RSI periods
+        if volatility > 0.0015:
+            ema_period = 6
+            rsi_period = 7
+        elif volatility > 0.0008:
+            ema_period = 8
+            rsi_period = 10
+        else:
+            ema_period = 10
+            rsi_period = 14
+
+        print(f"⚙️ Adaptive EMA: {ema_period} | Adaptive RSI: {rsi_period} | Volatility: {volatility:.6f}")
+
+        # 🔹 EMA Calculation
+        ema_values = []
+        for i in range(ema_period, len(p5) + 1):
+            ema_values.append(self.ema(p5[:i], ema_period))
+
+        above = sum(1 for j in range(1, 7) if p5[-j] > ema_values[-j])
+        trend = "bullish" if above >= 4 else "bearish"
+
+        kc = self.keltner(c1)
+        r = self.rsi([c['close'] for c in c1], rsi_period)
         if not kc or not r:
             print("⚠️ Indicator calculation failed.")
             return None
@@ -776,10 +805,7 @@ class QuotexKeltnerStrategy:
         structure = self.structure(c1)
         price = c1[-1]['close']
 
-        # 🟡 DEBUG PRINTS EVERY MINUTE (Fixed for all Quotex clients)
         last_candle = c1[-1]
-
-        # Handle different timestamp key names safely
         candle_time = (
             last_candle.get('from')
             or last_candle.get('timestamp')
@@ -787,57 +813,59 @@ class QuotexKeltnerStrategy:
             or time.time()
         )
 
+        # 🟡 Print live analysis
         print("\n" + "=" * 80)
         print(f"🕐 Candle Time (UTC): {datetime.utcfromtimestamp(candle_time).strftime('%Y-%m-%d %H:%M:%S')}")
         print(f"📊 Candle → Open: {last_candle.get('open', 0):.5f}, High: {last_candle.get('high', 0):.5f}, Low: {last_candle.get('low', 0):.5f}, Close: {last_candle.get('close', 0):.5f}")
         print(f"📈 Trend (5m EMA): {trend.upper()} | Structure: {structure}")
+        print(f"📊 EMA({ema_period}): {ema_values[-1]:.5f} | Candles above EMA: {above}/6")
         print(f"📊 Keltner → Upper: {kc['upper']:.5f}, Middle: {kc['middle']:.5f}, Lower: {kc['lower']:.5f}")
-        print(f"💹 RSI(14): {r:.2f} | ATR: {kc['atr']:.5f}")
+        print(f"💹 RSI({rsi_period}): {r:.2f} | ATR: {kc['atr']:.5f}")
         print(f"💰 Current Price: {price:.5f}")
         print("=" * 80)
 
-        return {
-            'trend': trend,
-            'struct': structure,
-            'price': price,
-            'kc': kc,
-            'rsi': r
-        }
+        return {'trend': trend, 'struct': structure, 'price': price, 'kc': kc, 'rsi': r}
 
-    async def generate_signal(self,data):
+    async def generate_signal(self, data):
         if not data: return None
-        t,s,p,r,k=data['trend'],data['struct'],data['price'],data['rsi'],data['kc']
-        if k['atr']>p*0.02: return None
-        if t=="bullish" and s!="downtrend" and p<=k['lower'] and r<35:
-            return {'act':'CALL','reason':'Bullish trend + oversold','conf':'HIGH'}
-        if t=="bearish" and s!="uptrend" and p>=k['upper'] and r>65:
-            return {'act':'PUT','reason':'Bearish trend + overbought','conf':'HIGH'}
-        if s=="ranging":
-            if p<=k['lower'] and r<30: return {'act':'CALL','reason':'Range bounce low','conf':'MED'}
-            if p>=k['upper'] and r>70: return {'act':'PUT','reason':'Range reject high','conf':'MED'}
+        t, s, p, r, k = data['trend'], data['struct'], data['price'], data['rsi'], data['kc']
+
+        if k['atr'] > p * 0.02: return None  # avoid extreme volatility
+
+        if t == "bullish" and s != "downtrend" and p <= k['lower'] and r < 35:
+            return {'act': 'CALL', 'reason': 'Bullish trend + oversold', 'conf': 'HIGH'}
+        if t == "bearish" and s != "uptrend" and p >= k['upper'] and r > 65:
+            return {'act': 'PUT', 'reason': 'Bearish trend + overbought', 'conf': 'HIGH'}
+
+        if s == "ranging":
+            if p <= k['lower'] and r < 30:
+                return {'act': 'CALL', 'reason': 'Range bounce low', 'conf': 'MED'}
+            if p >= k['upper'] and r > 70:
+                return {'act': 'PUT', 'reason': 'Range reject high', 'conf': 'MED'}
+
         return None
 
-    async def execute(self,signal):
+    async def execute(self, signal):
         if not signal: return
-        direction="call" if signal['act']=="CALL" else "put"
-        status,info=await self.client.buy(self.trade_amount,self.asset,direction,60)
-        msg=f"🎯 {signal['act']} {self.asset} | {signal['reason']} | ${self.trade_amount}"
+        direction = "call" if signal['act'] == "CALL" else "put"
+        status, info = await self.client.buy(self.trade_amount, self.asset, direction, 60)
+        msg = f"🎯 {signal['act']} {self.asset} | {signal['reason']} | ${self.trade_amount}"
         print(msg)
-        await send_telegram_message(msg)
-        if not status: print("Trade failed:",info)
+        if not status:
+            print("Trade failed:", info)
 
     async def run(self):
-        print(f"🚀 Running Keltner Strategy on {self.asset}")
+        print(f"🚀 Running Adaptive Keltner Strategy v2 on {self.asset}")
         while True:
             try:
-                now=time.time(); nxt=(now//60+1)*60
-                await asyncio.sleep(nxt-now+2)
-                data=await self.analyze()
-                sig=await self.generate_signal(data)
+                now = time.time(); nxt = (now // 60 + 1) * 60
+                await asyncio.sleep(nxt - now + 2)
+                data = await self.analyze()
+                sig = await self.generate_signal(data)
                 await self.execute(sig)
                 await asyncio.sleep(30)
             except Exception as e:
-                print("❌ Error in loop:",e)
+                print("❌ Error in loop:", e)
                 await asyncio.sleep(60)
 
 # REMOVE OLD STRATEGY FUNCTIONS:
@@ -901,7 +929,7 @@ async def execute(argument):
                 print(f"❌ Login failed: {message}")
                 return
             print("✅ Logged in successfully!")
-            strategy = QuotexKeltnerStrategy(client, asset="AUDUSD_otc")
+            strategy = QuotexKeltnerStrategyV2(client, asset="CADCHF_otc")
             return await strategy.run()
         case "help":
             print(f"Use: {'./app' if getattr(sys, 'frozen', False) else 'python app.py'} <option>")
