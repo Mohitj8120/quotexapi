@@ -721,7 +721,7 @@ class QuotexKeltnerStrategyV2:
             ema = (p * k) + (ema * (1 - k))
         return ema
 
-    def keltner(self, candles, ema_period=20, atr_period=10, mult=1.5):
+    def keltner(self, candles, ema_period=20, atr_period=10, mult=2):
         if len(candles) < max(ema_period, atr_period) + 1: return None
         closes = [c['close'] for c in candles]
         highs = [c['high'] for c in candles]
@@ -868,10 +868,109 @@ class QuotexKeltnerStrategyV2:
                 print("❌ Error in loop:", e)
                 await asyncio.sleep(60)
 
-# REMOVE OLD STRATEGY FUNCTIONS:
-# async def run_strategy(client, asset="USDARS_otc"):
-# async def test_strategy():
-# (delete both functions completely)
+# ================== SIMPLE TEST STRATEGY ==================
+# ================== SIMPLE TEST STRATEGY (FIXED) ==================
+# ================== SIMPLE TEST STRATEGY (IST + EXECUTION PRICE) ==================
+# ================== FINAL SIMPLE TEST STRATEGY (IST + EXECUTION PRICE FIXED) ==================
+# ================== ADVANCED SIMPLE TEST STRATEGY (WITH PRICE RANGE FILTER) ==================
+# ================== ADVANCED SIMPLE TEST STRATEGY (FIXED VERSION) ==================
+# ================== TIME-SYNCED SIMPLE TEST STRATEGY ==================
+# ================== HYBRID AUTO STRATEGY (FINAL) ==================
+import asyncio, time
+from datetime import datetime, timezone, timedelta
+
+class QuotexHybridCandleStrategy:
+    def __init__(self, client, asset="EURUSD_otc"):
+        self.client = client
+        self.asset = asset
+        self.amount = 1
+
+    async def run(self):
+        print(f"🚀 Starting Hybrid Candle Strategy on {self.asset}")
+        check_connect, msg = await self.client.connect()
+        if not check_connect:
+            print("❌ Connection failed:", msg)
+            return
+
+        await self.client.edit_practice_balance(5000)
+        print("💰 Demo balance set to 5000 USD\n")
+
+        while True:
+            try:
+                # Wait for candle close
+                now = time.time()
+                next_candle = (now // 60 + 1) * 60
+                wait = next_candle - now
+                print(f"⏳ Waiting {int(wait)}s for current candle to close...")
+                await asyncio.sleep(wait + 0.2)   # wait till new candle start
+
+                # Get last 2 candles
+                candles = await self.client.get_candles(self.asset, time.time(), 180, 60)
+                if not candles or len(candles) < 2:
+                    print("⚠️ Not enough candle data, retrying...")
+                    await asyncio.sleep(10)
+                    continue
+
+                prev_close = candles[-2]['close']
+                last_close = candles[-1]['close']
+                indian_time = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+                t_str = indian_time.strftime("%Y-%m-%d %H:%M:%S")
+
+                print(f"\n🕐 Candle Closed @ {t_str}")
+                print(f"📊 Prev Close: {prev_close:.6f} | Last Close: {last_close:.6f}")
+
+                # Direction logic
+                if last_close > prev_close:
+                    direction = "call"
+                    print("📈 Price increased → CALL signal")
+                elif last_close < prev_close:
+                    direction = "put"
+                    print("📉 Price decreased → PUT signal")
+                else:
+                    print("⏸️ No change → Skip trade")
+                    await asyncio.sleep(60)
+                    continue
+
+                # Allowed price band ±0.0005
+                tolerance = 0.0005
+                min_p, max_p = last_close - tolerance, last_close + tolerance
+                print(f"🎯 Allowed range: {min_p:.8f} → {max_p:.8f}")
+
+                # Get latest price instantly before trade
+                latest_candle = await self.client.get_candles(self.asset, time.time(), 60, 10)
+                current_price = latest_candle[-1]['close'] if latest_candle else last_close
+                print(f"💰 Current Price: {current_price:.8f}")
+
+                # Check if within range
+                if not (min_p <= current_price <= max_p):
+                    print("🚫 Price out of range → skipping trade\n")
+                    await asyncio.sleep(60)
+                    continue
+
+                # ====== Accurate Trade Execution (same as trade_and_monitor) ======
+                expiration_time = datetime.utcnow() + timedelta(seconds=60)
+                print(f"🕓 Executing trade @ {t_str} | Price: {current_price:.8f}")
+                print(f"Expiration (UTC): {expiration_time.strftime('%Y-%m-%d %H:%M:%S')}")
+
+                status, buy_info = await self.client.buy(
+                    self.amount, self.asset, direction, 60, time_mode="TIME"
+                )
+
+                if status:
+                    open_price = buy_info.get('openPrice') or current_price
+                    print(f"✅ Trade Executed: {direction.upper()} ${self.amount}")
+                    print(f"💰 Executed at Price: {open_price:.6f}")
+                else:
+                    print(f"⚠️ Trade Failed: {buy_info}")
+                    print(f"ℹ️ Attempted Price: {current_price:.8f}")
+
+                print("⏳ Waiting for next candle...\n")
+                await asyncio.sleep(60)
+
+            except Exception as e:
+                print(f"❌ Error: {e}")
+                await asyncio.sleep(30)
+
 
 async def execute(argument):
     match argument:
@@ -931,6 +1030,9 @@ async def execute(argument):
             print("✅ Logged in successfully!")
             strategy = QuotexKeltnerStrategyV2(client, asset="CADCHF_otc")
             return await strategy.run()
+        case "run_simple_test":
+            strategy = QuotexHybridCandleStrategy(client, asset="EURUSD_otc")
+            return await strategy.run()
         case "help":
             print(f"Use: {'./app' if getattr(sys, 'frozen', False) else 'python app.py'} <option>")
             return print(get_all_options())
@@ -963,11 +1065,3 @@ if __name__ == "__main__":
     finally:
         loop.close()
 
-# To run the new Keltner+EMA+RSI strategy, use this command in your terminal:
-# 
-#     python app.py run_strategy
-#
-# This will start the strategy with asset="XAUUSD_otc" by default.
-# If you want to change the asset, edit the line in the execute() function:
-#     strategy = QuotexKeltnerStrategy(client, asset="XAUUSD_otc")
-# and replace "XAUUSD_otc" with your desired asset symbol.
