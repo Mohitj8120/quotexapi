@@ -207,6 +207,20 @@ class Quotex:
                 return self.api.realtime_price[asset]
             await asyncio.sleep(1)
 
+    async def start_realtime_price(self, asset, period=60):
+        self.start_candles_stream(asset, period)
+
+    async def get_realtime_price(self, asset):
+        return self.api.realtime_price.get(asset, [])
+
+    async def check_win(self, id_number):
+        """Check if the trade with id_number was a win or loss."""
+        while True:
+            data = self.api.listinfodata.get(id_number)
+            if data:
+                return data["win"]
+            await asyncio.sleep(0.5)
+
     def prepare_candles(self, asset: str, period: int):
         """
         Prepare candles data for a specified asset.

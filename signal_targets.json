@@ -1,0 +1,10 @@
+[
+  {
+    "asset": "USDJPY",
+    "price": 156.347,
+    "amount": 50,
+    "direction": "call",
+    "account": "PRACTICE",
+    "duration": 2,
+    "paused": false
+  }

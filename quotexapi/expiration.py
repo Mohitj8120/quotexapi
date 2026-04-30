@@ -26,12 +26,17 @@ def get_timestamp_days_ago(days):
 
 
 def get_expiration_time_quotex(timestamp, duration):
+    # If duration is a timestamp (large value), return it directly
+    if duration > 1000000000:
+        return duration
+    
     now_date = datetime.fromtimestamp(timestamp)
     shift = 0
     if now_date.second >= 30:
         shift = 1
     exp_date = now_date.replace(second=0, microsecond=0)
-    exp_date = exp_date + timedelta(minutes=int(duration / duration) + shift)
+    # duration is treated as minutes from the current minute start
+    exp_date = exp_date + timedelta(minutes=int(duration) + shift)
     return date_to_timestamp(exp_date)
 
 

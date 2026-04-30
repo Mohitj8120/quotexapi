@@ -76,6 +76,7 @@ def get_all_options():
     - buy_multiple
     - buy_pending
     - balance_refill
+    - signal_machine     ← NEW: Flask UI sniper (http://localhost:5000)
     - help
     """
 
@@ -271,7 +272,10 @@ async def trade_and_monitor():
                     await asyncio.sleep(duration)
 
                     # Start monitoring the real-time price of the asset
-                    await client.start_realtime_price(asset, 60)
+                    await client.start_realtime_price(asset_name, 60)
+                    
+                    # Give a small buffer for the websocket to sync the latest price
+                    await asyncio.sleep(2)
 
                     # Get the real-time prices of the asset
                     prices = await client.get_realtime_price(asset_name)
@@ -280,7 +284,6 @@ async def trade_and_monitor():
                         # Get the current price and timestamp
                         current_price = prices[-1]['price']
                         current_timestamp = prices[-1]['time']
-                        print(f"Current Time: {int(current_timestamp)}, Close Time: {close_timestamp}")
                         print(f"Current Price: {current_price}, Open Price: {open_price}")
 
                         # Determine the result of the trade
@@ -873,6 +876,300 @@ class QuotexKeltnerStrategyV2:
 # async def test_strategy():
 # (delete both functions completely)
 
+# ================== SIGNAL MACHINE STRATEGY (Flask UI) ==================
+import threading
+from flask import Flask, request as flask_request, jsonify, render_template
+from flask_cors import CORS
+
+flask_app = Flask(__name__, template_folder="templates")
+CORS(flask_app)
+
+# Persistence file
+TARGETS_FILE = os.path.join(os.path.dirname(__file__), "signal_targets.json")
+
+# Shared state
+signal_machine_targets = []
+signal_machine_connected = False
+
+
+def save_targets():
+    """Save targets to disk for persistence across restarts."""
+    safe = [{k: v for k, v in t.items() if k != 'last_price'} for t in signal_machine_targets]
+    with open(TARGETS_FILE, 'w') as f:
+        json.dump(safe, f, indent=2)
+
+
+def load_targets():
+    """Load targets from disk on startup."""
+    global signal_machine_targets
+    if os.path.exists(TARGETS_FILE):
+        try:
+            with open(TARGETS_FILE, 'r') as f:
+                signal_machine_targets = json.load(f)
+            for t in signal_machine_targets:
+                t['last_price'] = None  # Reset tracking on load
+            print(f"📂 [SignalMachine] Loaded {len(signal_machine_targets)} saved targets.")
+        except Exception:
+            signal_machine_targets = []
+
+
+@flask_app.route('/')
+def sm_index():
+    return render_template('index.html')
+
+
+@flask_app.route('/api/targets', methods=['GET'])
+def sm_get_targets():
+    safe = [{k: v for k, v in t.items() if k != 'last_price'} for t in signal_machine_targets]
+    return jsonify(safe)
+
+
+@flask_app.route('/api/targets', methods=['POST'])
+def sm_add_target():
+    data = flask_request.json
+    data['last_price'] = None
+    data['paused'] = False  # Active by default
+    signal_machine_targets.append(data)
+    save_targets()
+    print(f"📡 [SignalMachine] New Target: {data['asset']} @ {data['price']}")
+    return jsonify({"status": "deployed"})
+
+
+@flask_app.route('/api/targets/<int:index>', methods=['PUT'])
+def sm_update_target(index):
+    """Edit/update an existing target."""
+    if 0 <= index < len(signal_machine_targets):
+        data = flask_request.json
+        old = signal_machine_targets[index]
+        # Update fields, preserve internal state
+        old['asset'] = data.get('asset', old['asset'])
+        old['price'] = data.get('price', old['price'])
+        old['amount'] = data.get('amount', old['amount'])
+        old['direction'] = data.get('direction', old['direction'])
+        old['account'] = data.get('account', old['account'])
+        old['duration'] = data.get('duration', old['duration'])
+        old['last_price'] = None  # Reset crossing detection after edit
+        save_targets()
+        print(f"✏️ [SignalMachine] Updated: {old['asset']} @ {old['price']}")
+        return jsonify({"status": "updated"})
+    return jsonify({"status": "not_found"}), 404
+
+
+@flask_app.route('/api/targets/<int:index>/toggle', methods=['POST'])
+def sm_toggle_target(index):
+    """Pause or resume a target."""
+    if 0 <= index < len(signal_machine_targets):
+        t = signal_machine_targets[index]
+        t['paused'] = not t.get('paused', False)
+        t['last_price'] = None  # Reset on resume
+        save_targets()
+        state = "PAUSED" if t['paused'] else "ACTIVE"
+        print(f"⏯️ [SignalMachine] {t['asset']} → {state}")
+        return jsonify({"status": state.lower()})
+    return jsonify({"status": "not_found"}), 404
+
+
+@flask_app.route('/api/targets/<int:index>', methods=['DELETE'])
+def sm_delete_target(index):
+    if 0 <= index < len(signal_machine_targets):
+        removed = signal_machine_targets.pop(index)
+        save_targets()
+        print(f"🗑️ [SignalMachine] Removed: {removed['asset']}")
+    return jsonify({"status": "removed"})
+
+
+@flask_app.route('/api/status', methods=['GET'])
+def sm_status():
+    return jsonify({"connected": signal_machine_connected})
+
+
+def run_flask_server():
+    # Disable Flask's default request logging to keep terminal clean for price
+    import logging
+    log = logging.getLogger('werkzeug')
+    log.setLevel(logging.ERROR)
+    print("🌐 [SignalMachine] Dashboard: http://localhost:5000")
+    flask_app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+
+
+async def signal_machine_engine():
+    """Core async engine: connects, monitors prices, fires trades on target hit."""
+    global signal_machine_connected
+
+    # Load saved targets from disk
+    load_targets()
+
+    # Start Flask in background thread
+    flask_thread = threading.Thread(target=run_flask_server, daemon=True)
+    flask_thread.start()
+
+    print("🚀 [SignalMachine] Sniper Engine starting...")
+
+    # Connect to Quotex
+    check, reason = await client.connect()
+    if not check:
+        print(f"❌ [SignalMachine] Connection failed: {reason}")
+        return
+    signal_machine_connected = True
+    print("✅ [SignalMachine] Connected to Quotex.")
+
+    # Track which assets have been validated & subscribed
+    validated_assets = {}
+
+    while True:
+        try:
+            # Reconnect if needed
+            if not await client.check_connect():
+                print("\n🔄 [SignalMachine] Reconnecting...")
+                check, reason = await client.connect()
+                signal_machine_connected = check
+                if not check:
+                    await asyncio.sleep(10)
+                    continue
+                validated_assets.clear()
+
+            signal_machine_connected = True
+
+            if not signal_machine_targets:
+                await asyncio.sleep(1)
+                continue
+
+            # Build output lines for all active targets
+            price_lines = []
+
+            for target in signal_machine_targets[:]:
+                # Skip paused targets
+                if target.get('paused', False):
+                    continue
+
+                asset = target['asset']
+                target_price = float(target['price'])
+
+                # Validate & subscribe to asset (only once)
+                if asset not in validated_assets:
+                    try:
+                        asset_name, asset_data = await client.get_available_asset(asset, force_open=True)
+                        if asset_data[2]:
+                            validated_assets[asset] = asset_name
+                            print(f"\n✅ Asset validated: {asset} → {asset_name}")
+                            client.start_candles_stream(asset_name, 60)
+                            await client.start_realtime_price(asset_name, 60)
+                            await asyncio.sleep(2)  # Wait for stream to start
+                        else:
+                            print(f"\n❌ Asset CLOSED: {asset}")
+                            continue
+                    except Exception as e:
+                        print(f"\n⚠️ Asset validation failed for {asset}: {e}")
+                        continue
+
+                resolved_asset = validated_assets.get(asset, asset)
+
+                # Get live price
+                try:
+                    prices = await client.get_realtime_price(resolved_asset)
+                except:
+                    prices = None
+
+                if not prices:
+                    price_lines.append(f"  {asset} | Waiting for price data...")
+                    continue
+
+                current_price = prices[-1]['price']
+                last_price = target.get('last_price')
+                target['last_price'] = current_price
+
+                # Build live price line
+                diff = current_price - target_price
+                arrow = "▲" if diff > 0 else "▼" if diff < 0 else "●"
+                pct = abs(diff / target_price) * 100 if target_price else 0
+                price_lines.append(
+                    f"  📊 {asset} | {current_price:.5f} | Target: {target_price:.5f} | {diff:+.5f} {arrow} ({pct:.3f}%)"
+                )
+
+                if last_price is None:
+                    continue
+
+                # Crossing detection (handles jumps like 156.442 → 156.447 crossing 156.445)
+                triggered = False
+                if (last_price < target_price <= current_price):
+                    triggered = True  # Crossed upward
+                elif (last_price > target_price >= current_price):
+                    triggered = True  # Crossed downward
+                elif abs(current_price - target_price) < 0.00001:
+                    triggered = True  # Exact hit
+
+                if triggered:
+                    now_str = datetime.now().strftime('%H:%M:%S')
+                    print(f"\n{'='*70}")
+                    print(f"🎯 TARGET HIT! {asset} = {current_price} @ {now_str}")
+                    print(f"{'='*70}")
+
+                    # Send Telegram notification
+                    tg_msg = (
+                        f"🎯 TARGET HIT!\n"
+                        f"Asset: {asset}\n"
+                        f"Target: {target_price}\n"
+                        f"Hit at: {current_price}\n"
+                        f"Direction: {target['direction'].upper()}\n"
+                        f"Amount: ${target['amount']}\n"
+                        f"Account: {target['account']}"
+                    )
+                    try:
+                        tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+                        requests.post(tg_url, data={"chat_id": TELEGRAM_CHAT_ID, "text": tg_msg})
+                        print("📩 Telegram alert sent!")
+                    except Exception as tg_err:
+                        print(f"⚠️ Telegram error: {tg_err}")
+
+                    # Switch account
+                    client.change_account(target['account'])
+
+                    # Fixed Time Expiry: round up to next minute boundary
+                    now_ts = time.time()
+                    duration_min = int(target['duration'])
+                    expiration_ts = (int(now_ts / 60) + duration_min) * 60
+
+                    exp_str = datetime.fromtimestamp(expiration_ts).strftime('%H:%M:%S')
+                    print(f"🔥 Executing {target['direction'].upper()} | ${target['amount']} | Expiry: {exp_str}")
+
+                    status, info = await client.buy(
+                        amount=float(target['amount']),
+                        asset=resolved_asset,
+                        direction=target['direction'],
+                        duration=int(expiration_ts),
+                        time_mode="TIME"
+                    )
+
+                    if status:
+                        print(f"✅ Trade Placed! ID: {info.get('id')}")
+                        try:
+                            conf_msg = f"✅ Trade Placed!\nID: {info.get('id')}\n{asset} {target['direction'].upper()} ${target['amount']}\nExpiry: {exp_str}"
+                            requests.post(tg_url, data={"chat_id": TELEGRAM_CHAT_ID, "text": conf_msg})
+                        except:
+                            pass
+                    else:
+                        print(f"❌ Trade Failed: {info}")
+
+                    # Auto-pause target after hit
+                    target['paused'] = True
+                    target['last_price'] = None
+                    save_targets()
+                    print(f"⏸️ Target auto-paused. Resume from dashboard when ready.")
+                    break
+
+            # Print all price lines (clear screen effect)
+            if price_lines:
+                sys.stdout.write("\033[2K\r" + " | ".join([l.strip() for l in price_lines]))
+                sys.stdout.flush()
+
+            await asyncio.sleep(0.5)
+
+        except Exception as e:
+            print(f"\n⚠️ [SignalMachine] Error: {e}")
+            await asyncio.sleep(3)
+
+
+
 async def execute(argument):
     match argument:
         case "test_connection":
@@ -931,6 +1228,8 @@ async def execute(argument):
             print("✅ Logged in successfully!")
             strategy = QuotexKeltnerStrategyV2(client, asset="CADCHF_otc")
             return await strategy.run()
+        case "signal_machine":
+            return await signal_machine_engine()
         case "help":
             print(f"Use: {'./app' if getattr(sys, 'frozen', False) else 'python app.py'} <option>")
             return print(get_all_options())

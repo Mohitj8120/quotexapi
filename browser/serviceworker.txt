@@ -1,0 +1,14 @@
+10
+
+https://qxbroker.com/
+https://qxbroker.com/service-worker.js
+true
+{b4da6855-ed34-489e-9c63-ffa660a85d29}
+0
+1777570496565882
+1777570496568543
+1777570494172459
+0
+true
+0
+#

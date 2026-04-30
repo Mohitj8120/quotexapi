@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SignalMachine PRO</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        :root{--bg:#05060f;--card:rgba(15,16,32,.6);--blue:#6366f1;--purple:#a855f7;--glow:rgba(99,102,241,.4);--text:#f8fafc;--dim:#64748b;--ok:#10b981;--bad:#f43f5e;--warn:#f59e0b;--border:rgba(255,255,255,.08)}
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden}
+        #bg3d{position:fixed;top:0;left:0;width:100%;height:100%;z-index:-1;background:radial-gradient(circle at 50% 50%,#11122a,#05060f)}
+        .wrap{max-width:1200px;margin:0 auto;padding:2.5rem;position:relative;z-index:1}
+        header{display:flex;justify-content:space-between;align-items:center;margin-bottom:3rem}
+        .logo h1{font-family:'Outfit',sans-serif;font-size:2.2rem;font-weight:800;background:linear-gradient(135deg,#fff,#64748b);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+        .logo h1 b{-webkit-text-fill-color:var(--blue);font-size:.7rem;border:1px solid var(--blue);padding:2px 6px;border-radius:5px;vertical-align:top;margin-left:6px}
+        .logo p{color:var(--dim);font-size:.75rem;text-transform:uppercase;letter-spacing:2px;margin-top:4px}
+        .pills{display:flex;gap:1rem}
+        .pill{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.03);padding:7px 14px;border-radius:12px;border:1px solid var(--border);font-size:.85rem}
+        .dot{width:8px;height:8px;border-radius:50%;background:var(--bad);position:relative}
+        .dot::after{content:'';position:absolute;top:-2px;left:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--bad);animation:pulse 2s infinite}
+        .dot.on{background:var(--ok)}.dot.on::after{border-color:var(--ok)}
+        @keyframes pulse{0%{transform:scale(1);opacity:.8}100%{transform:scale(2.5);opacity:0}}
+        .grid{display:grid;grid-template-columns:1.8fr 1fr;gap:2.5rem}
+        .card{background:var(--card);backdrop-filter:blur(20px);border-radius:24px;border:1px solid var(--border);padding:2rem;position:relative;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,.3)}
+        .sec-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:2rem}
+        .sec-head h2{font-family:'Outfit',sans-serif;font-size:1.5rem}
+        .sec-head h2 span{color:var(--blue)}
+        .btn-go{background:linear-gradient(135deg,var(--blue),var(--purple));color:#fff;border:none;padding:10px 20px;border-radius:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;transition:all .3s;box-shadow:0 4px 15px var(--glow)}
+        .btn-go:hover{transform:translateY(-2px) scale(1.02);box-shadow:0 8px 25px var(--glow)}
+        .nodes{display:flex;flex-direction:column;gap:1.2rem;min-height:250px}
+        .empty{margin:auto;text-align:center;color:var(--dim);padding:3rem}
+        .empty p{margin-top:12px}
+        .node{background:rgba(255,255,255,.02);border:1px solid var(--border);border-radius:16px;padding:1.2rem 1.8rem;display:flex;justify-content:space-between;align-items:center;transition:all .3s;animation:slideIn .4s ease-out}
+        .node:hover{background:rgba(255,255,255,.04);border-color:rgba(99,102,241,.3);transform:translateX(5px)}
+        .node.paused{opacity:.5;border-color:rgba(245,158,11,.3)}
+        @keyframes slideIn{from{opacity:0;transform:translateX(-20px)}to{opacity:1;transform:translateX(0)}}
+        .node h4{font-family:'Outfit',sans-serif;font-size:1.15rem;margin-bottom:3px}
+        .node-meta{display:flex;gap:10px;font-size:.8rem;color:var(--dim);flex-wrap:wrap}
+        .node-meta span{background:rgba(255,255,255,.05);padding:2px 8px;border-radius:4px}
+        .tag-call{color:var(--ok);font-weight:600}.tag-put{color:var(--bad);font-weight:600}
+        .tag-paused{color:var(--warn);font-weight:600;background:rgba(245,158,11,.1)!important;border:1px solid rgba(245,158,11,.2)}
+        .tag-active{color:var(--ok);background:rgba(16,185,129,.1)!important;border:1px solid rgba(16,185,129,.2)}
+        .node-right{display:flex;align-items:center;gap:10px}
+        .price-tag{font-family:'Outfit',sans-serif;font-weight:700;font-size:1.05rem;color:var(--blue);background:rgba(99,102,241,.1);padding:5px 12px;border-radius:10px;border:1px solid rgba(99,102,241,.2)}
+        .btn-icon{background:transparent;border:none;cursor:pointer;padding:6px;border-radius:8px;transition:all .3s;display:flex;align-items:center;justify-content:center}
+        .btn-icon:hover{background:rgba(255,255,255,.08)}
+        .btn-icon.edit{color:var(--blue)}.btn-icon.pause{color:var(--warn)}.btn-icon.resume{color:var(--ok)}.btn-icon.del{color:var(--bad)}
+        .fg{margin-bottom:1.5rem}
+        .fg label{display:block;font-size:.8rem;font-weight:600;color:var(--dim);margin-bottom:8px;text-transform:uppercase;letter-spacing:1px}
+        input,select{width:100%;background:rgba(0,0,0,.3);border:1px solid var(--border);color:#fff;padding:13px 16px;border-radius:12px;font-size:.95rem;outline:none;transition:all .3s}
+        input:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 4px rgba(99,102,241,.1)}
+        .col2{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
+        .modal-bg{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(2,3,10,.85);backdrop-filter:blur(15px);display:none;justify-content:center;align-items:center;z-index:1000}
+        .modal{background:#0f1020;width:520px;border-radius:28px;border:1px solid var(--border);padding:2.5rem;box-shadow:0 40px 100px rgba(0,0,0,.6)}
+        .modal h2{font-family:'Outfit',sans-serif;font-size:1.8rem;margin-bottom:2rem;text-align:center}
+        .modal-btns{display:flex;gap:1rem;margin-top:2rem}
+        .btn-cancel{flex:1;background:transparent;border:1px solid var(--border);color:var(--dim);padding:13px;border-radius:12px;cursor:pointer;font-weight:600}
+        .btn-cancel:hover{background:rgba(255,255,255,.05);color:#fff}
+    </style>
+</head>
+<body>
+<div id="bg3d"></div>
+<div class="wrap">
+    <header>
+        <div class="logo"><h1>SignalMachine <b>PRO</b></h1><p>Advanced Sniper Automation</p></div>
+        <div class="pills">
+            <div class="pill"><span class="dot on"></span> Engine Core</div>
+            <div class="pill" id="qx"><span class="dot"></span> Quotex API</div>
+        </div>
+    </header>
+    <div class="grid">
+        <div class="card">
+            <div class="sec-head">
+                <h2>Active <span>Monitors</span></h2>
+                <button class="btn-go" onclick="openM(-1)"><i data-lucide="crosshair"></i> Deploy Sniper</button>
+            </div>
+            <div class="nodes" id="list"></div>
+        </div>
+        <div class="card" style="height:fit-content">
+            <div class="sec-head"><h2>System <span>Vault</span></h2></div>
+            <div class="fg"><label>Engine Status</label>
+                <div style="background:linear-gradient(135deg,rgba(16,185,129,.08),transparent);border:1px solid rgba(16,185,129,.15);border-radius:12px;padding:1.2rem;">
+                    <p style="color:var(--ok);font-weight:600;font-size:.9rem;">&#9889; Internal Engine Active</p>
+                    <p style="font-size:.72rem;color:var(--dim);margin-top:4px;">Zero-latency local data streaming.</p>
+                </div>
+            </div>
+            <div class="col2">
+                <div class="fg"><label>Poll Rate (sec)</label><input type="number" value="0.5" step="0.1"></div>
+                <div class="fg"><label>Cooldown (min)</label><input type="number" value="5"></div>
+            </div>
+            <button class="btn-go" style="width:100%;justify-content:center;padding:14px;margin-top:.5rem;">Update Config</button>
+            <p style="font-size:.7rem;color:var(--dim);text-align:center;margin-top:1.5rem;border-top:1px solid var(--border);padding-top:1rem;">&#128274; Targets auto-saved to disk</p>
+        </div>
+    </div>
+</div>
+
+<!-- Modal (create + edit) -->
+<div class="modal-bg" id="modal">
+    <div class="modal">
+        <h2 id="modal-title">Deploy Target Sniper</h2>
+        <div class="fg"><label>Asset Pair</label><input id="m_asset" placeholder="e.g. USDJPY_otc"></div>
+        <div class="col2">
+            <div class="fg"><label>Target Price</label><input id="m_price" placeholder="145.203"></div>
+            <div class="fg"><label>Trade Amount ($)</label><input id="m_amount" type="number" value="50"></div>
+        </div>
+        <div class="col2">
+            <div class="fg"><label>Direction</label>
+                <select id="m_dir"><option value="call">Call (Up) &#128200;</option><option value="put">Put (Down) &#128201;</option></select>
+            </div>
+            <div class="fg"><label>Account</label>
+                <select id="m_acc"><option value="PRACTICE">Demo &#127918;</option><option value="REAL">Real &#128176;</option></select>
+            </div>
+        </div>
+        <div class="fg"><label>Expiration (Fixed Minutes)</label><input id="m_dur" type="number" value="2">
+            <p style="font-size:.7rem;color:var(--blue);margin-top:5px;">* Trade closes at exact clock-minute boundary.</p>
+        </div>
+        <input type="hidden" id="m_edit_idx" value="-1">
+        <div class="modal-btns">
+            <button class="btn-cancel" onclick="closeM()">Cancel</button>
+            <button class="btn-go" style="flex:2;justify-content:center;" onclick="commit()">Commit</button>
+        </div>
+    </div>
+</div>
+
+<script>
+lucide.createIcons();
+
+// Three.js
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,1000),
+ren=new THREE.WebGLRenderer({alpha:true,antialias:true});
+ren.setSize(innerWidth,innerHeight);document.getElementById('bg3d').appendChild(ren.domElement);
+const geo=new THREE.BufferGeometry(),n=1500,pos=new Float32Array(n*3);
+for(let i=0;i<n*3;i++)pos[i]=(Math.random()-.5)*10;
+geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+const pts=new THREE.Points(geo,new THREE.PointsMaterial({size:.005,color:0x6366f1,transparent:true,opacity:.4}));
+sc.add(pts);cam.position.z=3;
+(function a(){requestAnimationFrame(a);pts.rotation.y+=.0008;pts.rotation.x+=.0004;ren.render(sc,cam)})();
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+
+let editIdx=-1; // -1 = new, >=0 = editing
+
+function openM(idx){
+    editIdx=idx;
+    document.getElementById('m_edit_idx').value=idx;
+    if(idx>=0){
+        // Edit mode: prefill
+        fetch('/api/targets').then(r=>r.json()).then(t=>{
+            const x=t[idx];
+            document.getElementById('m_asset').value=x.asset;
+            document.getElementById('m_price').value=x.price;
+            document.getElementById('m_amount').value=x.amount;
+            document.getElementById('m_dir').value=x.direction;
+            document.getElementById('m_acc').value=x.account;
+            document.getElementById('m_dur').value=x.duration;
+            document.getElementById('modal-title').textContent='Edit Target';
+            showModal();
+        });
+    } else {
+        // New mode: clear
+        document.getElementById('m_asset').value='';
+        document.getElementById('m_price').value='';
+        document.getElementById('m_amount').value='50';
+        document.getElementById('m_dir').value='call';
+        document.getElementById('m_acc').value='PRACTICE';
+        document.getElementById('m_dur').value='2';
+        document.getElementById('modal-title').textContent='Deploy Target Sniper';
+        showModal();
+    }
+}
+
+function showModal(){const m=document.getElementById('modal');m.style.display='flex';gsap.fromTo(m,{opacity:0},{opacity:1,duration:.3});gsap.from('.modal',{y:80,scale:.85,opacity:0,duration:.5,ease:'expo.out'});}
+function closeM(){gsap.to('#modal',{opacity:0,duration:.25,onComplete:()=>document.getElementById('modal').style.display='none'});}
+
+async function commit(){
+    const d={asset:document.getElementById('m_asset').value,price:parseFloat(document.getElementById('m_price').value),
+        amount:parseFloat(document.getElementById('m_amount').value),direction:document.getElementById('m_dir').value,
+        account:document.getElementById('m_acc').value,duration:parseInt(document.getElementById('m_dur').value)};
+    if(!d.asset||isNaN(d.price))return alert('Enter valid asset & price');
+
+    let r;
+    if(editIdx>=0){
+        r=await fetch('/api/targets/'+editIdx,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+    } else {
+        r=await fetch('/api/targets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+    }
+    if(r.ok){closeM();load();}
+}
+
+async function load(){
+    const r=await fetch('/api/targets'),t=await r.json(),el=document.getElementById('list');
+    if(!t.length){el.innerHTML='<div class="empty"><i data-lucide="radar" style="width:50px;height:50px;opacity:.12"></i><p>No targets deployed yet.</p></div>';lucide.createIcons();return;}
+    el.innerHTML=t.map((x,i)=>{
+        const paused=x.paused;
+        const pauseIcon=paused?'play':'pause';
+        const pauseClass=paused?'resume':'pause';
+        const pauseTitle=paused?'Resume':'Pause';
+        const statusTag=paused?'<span class="tag-paused">PAUSED</span>':'<span class="tag-active">ACTIVE</span>';
+        return `<div class="node ${paused?'paused':''}">
+            <div>
+                <h4>${x.asset}</h4>
+                <div class="node-meta">
+                    <span class="${x.direction==='call'?'tag-call':'tag-put'}">${x.direction.toUpperCase()}</span>
+                    <span>${x.account}</span>
+                    <span>${x.duration}M FIX</span>
+                    <span>$${x.amount}</span>
+                    ${statusTag}
+                </div>
+            </div>
+            <div class="node-right">
+                <div class="price-tag">${x.price}</div>
+                <button class="btn-icon ${pauseClass}" onclick="toggle(${i})" title="${pauseTitle}"><i data-lucide="${pauseIcon}"></i></button>
+                <button class="btn-icon edit" onclick="openM(${i})" title="Edit"><i data-lucide="pencil"></i></button>
+                <button class="btn-icon del" onclick="del(${i})" title="Delete"><i data-lucide="trash-2"></i></button>
+            </div>
+        </div>`}).join('');
+    lucide.createIcons();
+}
+
+async function toggle(i){await fetch('/api/targets/'+i+'/toggle',{method:'POST'});load();}
+async function del(i){if(confirm('Delete this target?')){await fetch('/api/targets/'+i,{method:'DELETE'});load();}}
+
+setInterval(async()=>{try{const r=await fetch('/api/status'),d=await r.json(),e=document.getElementById('qx');e.innerHTML=d.connected?'<span class="dot on"></span> Quotex API':'<span class="dot"></span> Quotex API';}catch(e){}},3000);
+
+load();
+</script>
+</body>
+</html>
